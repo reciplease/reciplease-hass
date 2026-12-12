@@ -6,9 +6,11 @@ from homeassistant.const import CONF_API_KEY, CONF_URL, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import aiohttp_client
+from homeassistant.helpers.device_registry import DeviceEntry
 
 from reciplease_hass import InvalidAuth, ReciplaseClient, ReciplaseConnectionError
 
+from .const import DOMAIN
 from .coordinator import ReciplaseConfigEntry, ReciplaseCoordinator
 
 PLATFORMS = [Platform.SENSOR]
@@ -34,6 +36,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ReciplaseConfigEntry) ->
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ReciplaseConfigEntry, device_entry: DeviceEntry
+) -> bool:
+    current_house = (DOMAIN, entry.runtime_data.house.house_id)
+    return current_house not in device_entry.identifiers
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ReciplaseConfigEntry) -> bool:
