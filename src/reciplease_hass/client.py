@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -12,13 +13,25 @@ from .models import HouseSelf, PantrySummary, PlannedMeal, PlannedMealsSummary
 
 HOUSE_HEADER = "X-RCPLS-House-Id"
 UPCOMING_MEALS_WINDOW = timedelta(days=14)
+DEFAULT_ATTEMPTS = 4
+DEFAULT_RETRY_DELAY = 10.0
 
 
 class ReciplaseClient:
     """Talks to a Reciplease house service-account API key."""
 
-    def __init__(self, session: ClientSession, base_url: str, api_key: str) -> None:
+    def __init__(
+        self,
+        session: ClientSession,
+        base_url: str,
+        api_key: str,
+        *,
+        attempts: int = DEFAULT_ATTEMPTS,
+        retry_delay: float = DEFAULT_RETRY_DELAY,
+    ) -> None:
         """Initialize the client."""
+        self._attempts = attempts
+        self._retry_delay = retry_delay
         self._session = session
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
@@ -75,6 +88,21 @@ class ReciplaseClient:
         headers = {"Authorization": f"Bearer {self._api_key}"}
         if house_scoped:
             headers[HOUSE_HEADER] = self._require_house_id()
+        for attempt in range(1, self._attempts + 1):
+            try:
+                return await self._send(method, path, headers, params)
+            except ReciplaseConnectionError:
+                if attempt == self._attempts:
+                    raise
+                await asyncio.sleep(self._retry_delay)
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+        params: dict[str, str] | None,
+    ) -> Any:
         try:
             async with self._session.request(
                 method, f"{self._base_url}{path}", headers=headers, params=params
@@ -83,9 +111,7 @@ class ReciplaseClient:
                     raise InvalidAuth(f"{method} {path} returned {response.status}")
                 response.raise_for_status()
                 return await response.json()
-        except ClientResponseError as err:
-            raise ReciplaseConnectionError(str(err)) from err
-        except ClientError as err:
+        except (ClientError, TimeoutError) as err:
             raise ReciplaseConnectionError(str(err)) from err
 
     def _require_house_id(self) -> str:

@@ -12,7 +12,9 @@ from collections.abc import Sequence
 from typing import Any, Self
 
 import pytest
-from aiohttp import ClientConnectionError
+from aiohttp import ClientConnectionError, ClientResponseError, RequestInfo
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from reciplease_hass import InvalidAuth, ReciplaseClient, ReciplaseConnectionError
 
@@ -31,7 +33,9 @@ class FakeResponse:
         return self._payload
 
     def raise_for_status(self) -> None:
-        pass
+        if self.status >= 400:
+            request_info = RequestInfo(URL(BASE_URL), "GET", CIMultiDictProxy(CIMultiDict()), URL(BASE_URL))
+            raise ClientResponseError(request_info, (), status=self.status)
 
     async def __aenter__(self) -> Self:
         return self
@@ -57,7 +61,7 @@ class FakeSession:
 
 def make_client(*responses: FakeResponse | Exception) -> tuple[ReciplaseClient, FakeSession]:
     session = FakeSession(responses)
-    return ReciplaseClient(session, BASE_URL, API_KEY), session
+    return ReciplaseClient(session, BASE_URL, API_KEY, retry_delay=0), session
 
 
 async def test_async_get_self_resolves_house_and_role() -> None:
@@ -138,7 +142,49 @@ async def test_async_get_planned_meals_summary_with_no_upcoming_meals() -> None:
 
 
 async def test_connection_error_is_wrapped() -> None:
-    client, _ = make_client(ClientConnectionError("boom"))
+    client, _ = make_client(*[ClientConnectionError("boom")] * 4)
 
     with pytest.raises(ReciplaseConnectionError):
         await client.async_get_self()
+
+
+SELF_PAYLOAD = {"houseId": "house-1", "houseName": "Test House", "role": "READ_ONLY"}
+
+
+async def test_request_retries_through_a_cold_start() -> None:
+    client, session = make_client(
+        FakeResponse(500, None),
+        ClientConnectionError("boom"),
+        FakeResponse(200, SELF_PAYLOAD),
+    )
+
+    result = await client.async_get_self()
+
+    assert result.house_id == "house-1"
+    assert len(session.requests) == 3
+
+
+async def test_request_gives_up_after_all_attempts() -> None:
+    client, session = make_client(*[FakeResponse(500, None)] * 4)
+
+    with pytest.raises(ReciplaseConnectionError):
+        await client.async_get_self()
+
+    assert len(session.requests) == 4
+
+
+async def test_timeout_is_wrapped_and_retried() -> None:
+    client, _ = make_client(TimeoutError(), FakeResponse(200, SELF_PAYLOAD))
+
+    result = await client.async_get_self()
+
+    assert result.house_id == "house-1"
+
+
+async def test_invalid_auth_is_not_retried() -> None:
+    client, session = make_client(FakeResponse(401, None))
+
+    with pytest.raises(InvalidAuth):
+        await client.async_get_self()
+
+    assert len(session.requests) == 1

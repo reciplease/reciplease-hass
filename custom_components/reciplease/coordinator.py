@@ -21,6 +21,7 @@ from reciplease_hass import (
 _LOGGER = logging.getLogger(__name__)
 
 UPDATE_INTERVAL = timedelta(minutes=30)
+FAILED_UPDATE_RETRY_SECONDS = 120
 
 
 @dataclass
@@ -62,5 +63,5 @@ class ReciplaseCoordinator(DataUpdateCoordinator[ReciplaseData]):
             pantry = await self.client.async_get_pantry_summary()
             planned_meals = await self.client.async_get_planned_meals_summary()
         except ReciplaseConnectionError as err:
-            raise UpdateFailed(str(err)) from err
+            raise UpdateFailed(str(err), retry_after=FAILED_UPDATE_RETRY_SECONDS) from err
         return ReciplaseData(pantry=pantry, planned_meals=planned_meals)
